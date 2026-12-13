@@ -279,7 +279,8 @@ def main():
     app.add_handler(CommandHandler("setstage", setstage))
     app.add_handler(CommandHandler("link", link))
     app.add_handler(CommandHandler("status", status))
-    app.add_handler(CommandHandler("help", help_command)) app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, check_answer))
+    app.add_handler(CommandHandler("help", help_command))
+app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, check_answer))
     log.info("Intellektual kvest bot ishga tushmoqda...")
     app.run_polling()
 
