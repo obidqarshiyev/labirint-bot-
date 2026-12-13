@@ -267,13 +267,16 @@ async def check_answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "❌ Noto‘g‘ri javob. Yana bir bor urinib ko‘ring!"
         )
         
-    def main():
+    
+def main():
     if not TOKEN:
-        raise SystemExit("BOT_TOKEN muhit o‘zgaruvchisi kiritilmagan.")
+        raise SystemExit("BOT_TOKEN kiritilmagan.")
+
     if not ADMIN_ID:
-        raise SystemExit("ADMIN_ID muhit o‘zgaruvchisi kiritilmagan.")
+        raise SystemExit("ADMIN_ID kiritilmagan.")
 
     init_db()
+
     app = Application.builder().token(TOKEN).build()
 
     app.add_handler(CommandHandler("start", start))
