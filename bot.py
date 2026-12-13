@@ -26,25 +26,73 @@ def db():
     return conn
 
 
+
 def init_db():
     with db() as conn:
         conn.execute("""
-            CREATE TABLE IF NOT EXISTS stages (
-                stage_no INTEGER PRIMARY KEY CHECK(stage_no BETWEEN 1 AND 10),
-                question TEXT NOT NULL,
-                answer TEXT NOT NULL,
-                link_token TEXT NOT NULL UNIQUE
+            CREATE TABLE IF NOT EXISTS games (
+                game_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'active',
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
         """)
+
         conn.execute("""
-            CREATE TABLE IF NOT EXISTS players (
-                user_id INTEGER PRIMARY KEY,
+            CREATE TABLE IF NOT EXISTS game_stages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                game_id INTEGER NOT NULL,
+                stage_no INTEGER NOT NULL,
+                question TEXT NOT NULL,
+                answer TEXT NOT NULL,
+                link_token TEXT NOT NULL,
+                UNIQUE(game_id, stage_no),
+                UNIQUE(game_id, link_token)
+            )
+        """)
+
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS game_players (
+                game_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
                 username TEXT,
                 first_name TEXT,
                 completed_stage INTEGER NOT NULL DEFAULT 0,
-                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY(game_id, user_id)
             )
         """)
+
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            )
+        """)
+
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS user_sessions (
+                user_id INTEGER PRIMARY KEY,
+                game_id INTEGER NOT NULL
+            )
+        """)
+                
+def get_active_game():
+    with db() as conn:
+        row = conn.execute("""
+            SELECT value FROM settings
+            WHERE key = 'active_game'
+        """).fetchone()
+
+        if row is None:
+            return None
+
+        game_id = int(row["value"])
+
+        return conn.execute(
+            "SELECT * FROM games WHERE game_id = ?",
+            (game_id,)
+        ).fetchone()
 
 
 def is_admin(update: Update) -> bool:
@@ -55,86 +103,186 @@ def normalize(text: str) -> str:
     return re.sub(r"\s+", " ", text.strip().casefold())
 
 
-def get_stage(stage_no: int):
+
+def get_stage(game_id, stage_no):
     with db() as conn:
-        return conn.execute("SELECT * FROM stages WHERE stage_no=?", (stage_no,)).fetchone()
+        return conn.execute(
+            """
+            SELECT * FROM game_stages
+            WHERE game_id = ? AND stage_no = ?
+            """,
+            (game_id, stage_no)
+        ).fetchone()
+        
 
 
-def get_player(user):
+def get_player(user, game_id):
     with db() as conn:
-        row = conn.execute("SELECT * FROM players WHERE user_id=?", (user.id,)).fetchone()
-        if row is None:
-            conn.execute(
-                "INSERT INTO players(user_id, username, first_name) VALUES(?,?,?)",
-                (user.id, user.username or "", user.first_name or ""),
-            )
-            row = conn.execute("SELECT * FROM players WHERE user_id=?", (user.id,)).fetchone()
-        else:
-            conn.execute(
-                "UPDATE players SET username=?, first_name=?, updated_at=CURRENT_TIMESTAMP WHERE user_id=?",
-                (user.username or "", user.first_name or "", user.id),
-            )
-        return row
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO game_players
+            (game_id, user_id, username, first_name)
+            VALUES (?, ?, ?, ?)
+            """,
+            (game_id, user.id, user.username, user.first_name)
+        )
+
+        return conn.execute(
+            """
+            SELECT * FROM game_players
+            WHERE game_id = ? AND user_id = ?
+            """,
+            (game_id, user.id)
+        ).fetchone()
+        
 
 
-async def show_stage(update: Update, stage_no: int):
-    stage = get_stage(stage_no)
+async def show_stage(update, game_id, stage_no):
+    stage = get_stage(game_id, stage_no)
+
     if stage is None:
         await update.effective_message.reply_text(
-            f"{stage_no}-bosqich hali admin tomonidan kiritilmagan. Keyinroq urinib ko‘ring."
+            f"{stage_no}-bosqich hali kiritilmagan."
         )
         return
-    await update.effective_message.reply_text(
-        f"🧩 {stage_no}-BOSQICH\n\n{stage['question']}\n\n"
-        "Javobni toping. Keyingi bosqichga o‘tish uchun javobingizga mos maxsus havolani bosing."
-    )
 
+    await update.effective_message.reply_text(
+        f"🎯 {stage_no}-BOSQICH\n\n{stage['question']}"
+    )
+    
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
-    player = get_player(user)
     payload = context.args[0] if context.args else ""
 
     if not payload:
-        next_stage = int(player["completed_stage"]) + 1
-        if next_stage > 10:
-            await update.effective_message.reply_text("🏆 Tabriklaymiz! Siz barcha 10 bosqichni yakunlagansiz.")
-        else:
-            await update.effective_message.reply_text("Intellektual kvestga xush kelibsiz!")
-            await show_stage(update, next_stage)
-        return
-
-    with db() as conn:
-        source = conn.execute("SELECT * FROM stages WHERE link_token=?", (payload,)).fetchone()
-
-    if source is None or int(source["stage_no"]) >= 10:
-        await update.effective_message.reply_text("Bu havola noto‘g‘ri yoki faol emas.")
-        return
-
-    source_no = int(source["stage_no"])
-    completed = int(player["completed_stage"])
-
-    if completed < source_no - 1:
-        await update.effective_message.reply_text(
-            "⛔ Bu bosqich siz uchun hali ochilmagan. Avval oldingi bosqichlarni ketma-ket bajaring."
-        )
-        return
-
-    if completed == source_no - 1:
         with db() as conn:
-            conn.execute(
-                "UPDATE players SET completed_stage=?, updated_at=CURRENT_TIMESTAMP WHERE user_id=?",
-                (source_no, user.id),
+            session = conn.execute(
+                "SELECT game_id FROM user_sessions WHERE user_id = ?",
+                (user.id,)
+            ).fetchone()
+
+        if session is None:
+            await update.effective_message.reply_text(
+                "Kvestga qo‘shilish uchun admin bergan maxsus havolani bosing."
             )
-        completed = source_no
+            return
 
-    next_stage = completed + 1
-    if next_stage > 10:
-        await update.effective_message.reply_text("🏆 Tabriklaymiz! Siz barcha 10 bosqichni yakunlagansiz.")
-    else:
-        await update.effective_message.reply_text(f"✅ {source_no}-bosqichdan muvaffaqiyatli o‘tdingiz!")
-        await show_stage(update, next_stage)
+        game_id = int(session["game_id"])
+        player = get_player(user, game_id)
+        next_stage = int(player["completed_stage"]) + 1
 
+        if next_stage > 10:
+            await update.effective_message.reply_text(
+                "🏆 Siz barcha 10 bosqichni yakunlagansiz!"
+            )
+        else:
+            await update.effective_message.reply_text(
+                "Intellektual kvestga xush kelibsiz!"
+            )
+            await show_stage(update, game_id, next_stage)
+        return
+
+    if payload.startswith("game_"):
+        try:
+            game_id = int(payload.replace("game_", "", 1))
+        except ValueError:
+            await update.effective_message.reply_text("Noto‘g‘ri o‘yin havolasi.")
+            return
+
+        with db() as conn:
+            game = conn.execute(
+                "SELECT * FROM games WHERE game_id = ?",
+                (game_id,)
+            ).fetchone()
+
+            if game is None:
+                await update.effective_message.reply_text("Bunday o‘yin mavjud emas.")
+                return
+
+            conn.execute(
+                "INSERT OR REPLACE INTO user_sessions(user_id, game_id) VALUES(?, ?)",
+                (user.id, game_id)
+            )
+
+        player = get_player(user, game_id)
+        next_stage = int(player["completed_stage"]) + 1
+
+        await update.effective_message.reply_text(
+            f"🎮 Siz «{game['name']}» o‘yiniga qo‘shildingiz!"
+        )
+
+        if next_stage > 10:
+            await update.effective_message.reply_text(
+                "🏆 Siz barcha 10 bosqichni yakunlagansiz!"
+            )
+        else:
+            await show_stage(update, game_id, next_stage)
+        return
+
+    if payload.startswith("g"):
+        try:
+            game_id_text, token = payload[1:].split("_", 1)
+            game_id = int(game_id_text)
+        except ValueError:
+            await update.effective_message.reply_text("Noto‘g‘ri havola.")
+            return
+
+        with db() as conn:
+            source = conn.execute(
+                "SELECT * FROM game_stages WHERE game_id = ? AND link_token = ?",
+                (game_id, token)
+            ).fetchone()
+
+            if source is None or int(source["stage_no"]) >= 10:
+                await update.effective_message.reply_text(
+                    "Bu havola noto‘g‘ri yoki faol emas."
+                )
+                return
+
+            conn.execute(
+                "INSERT OR REPLACE INTO user_sessions(user_id, game_id) VALUES(?, ?)",
+                (user.id, game_id)
+            )
+
+        player = get_player(user, game_id)
+        source_no = int(source["stage_no"])
+        completed = int(player["completed_stage"])
+
+        if completed < source_no - 1:
+            await update.effective_message.reply_text(
+                "⛔ Avval oldingi bosqichlarni bajaring."
+            )
+            return
+
+        if completed == source_no - 1:
+            with db() as conn:
+                conn.execute(
+                    """
+                    UPDATE game_players
+                    SET completed_stage = ?, updated_at = CURRENT_TIMESTAMP
+                    WHERE game_id = ? AND user_id = ?
+                    """,
+                    (source_no, game_id, user.id)
+                )
+            completed = source_no
+
+        next_stage = completed + 1
+
+        await update.effective_message.reply_text(
+            f"✅ {source_no}-bosqichdan muvaffaqiyatli o‘tdingiz!"
+        )
+
+        if next_stage > 10:
+            await update.effective_message.reply_text(
+                "🏆 TABRIKLAYMIZ! Barcha 10 bosqichni yakunladingiz!"
+            )
+        else:
+            await show_stage(update, game_id, next_stage)
+        return
+
+    await update.effective_message.reply_text("Havola noto‘g‘ri.")
+    
 
 async def newgame(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update):
@@ -164,111 +312,313 @@ async def newgame(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
     await update.effective_message.reply_text(
-        f"✅ Yangi o'yin yaratildi!\n\n"
+        f"✅ Yangi o‘yin yaratildi!\n"
         f"🎮 Nomi: {name}\n"
-        f"🆔 O'yin ID: {game_id}\n\n"
-        f"Endi ushbu o'yinga savollar kiritishingiz mumkin."
+        f"🆔 O‘yin raqami: {game_id}\n"
+        f"Bu o‘yin hozir faol."
     )
+    
+async def games_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update):
+        await update.effective_message.reply_text(
+            "Bu buyruq faqat admin uchun."
+        )
+        return
+
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT game_id, name, created_at FROM games ORDER BY game_id DESC"
+        ).fetchall()
+
+        active = conn.execute(
+            "SELECT value FROM settings WHERE key = 'active_game'"
+        ).fetchone()
+
+    if not rows:
+        await update.effective_message.reply_text(
+            "Hozircha o‘yinlar yaratilmagan."
+        )
+        return
+
+    active_id = int(active["value"]) if active else None
+
+    result = "🎮 YARATILGAN O‘YINLAR\n\n"
+
+    for row in rows:
+        mark = " 🟢 FAOL" if row["game_id"] == active_id else ""
+        result += (
+            f"🆔 {row['game_id']} — {row['name']}{mark}\n"
+            f"📅 {row['created_at']}\n\n"
+        )
+
+    await update.effective_message.reply_text(result)
+
+async def selectgame(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update):
+        await update.effective_message.reply_text(
+            "Bu buyruq faqat admin uchun."
+        )
+        return
+
+    if not context.args or not context.args[0].isdigit():
+        await update.effective_message.reply_text(
+            "Foydalanish: /selectgame 1"
+        )
+        return
+
+    game_id = int(context.args[0])
+
+    with db() as conn:
+        game = conn.execute(
+            "SELECT * FROM games WHERE game_id = ?",
+            (game_id,)
+        ).fetchone()
+
+        if game is None:
+            await update.effective_message.reply_text(
+                "Bunday o‘yin topilmadi."
+            )
+            return
+
+        conn.execute(
+            "INSERT OR REPLACE INTO settings(key, value) VALUES('active_game', ?)",
+            (str(game_id),)
+        )
+
+    await update.effective_message.reply_text(
+        f"✅ «{game['name']}» o‘yini faol qilindi!"
+    )
+    
+async def gamelink(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update):
+        await update.effective_message.reply_text(
+            "Bu buyruq faqat admin uchun."
+        )
+        return
+
+    game = get_active_game()
+
+    if game is None:
+        await update.effective_message.reply_text(
+            "Avval /newgame nom buyrug‘i bilan o‘yin yarating."
+        )
+        return
+
+    me = await context.bot.get_me()
+    payload = f"game_{game['game_id']}"
+    url = f"https://t.me/{me.username}?start={payload}"
+
+    await update.effective_message.reply_text(
+        f"🎮 «{game['name']}» o‘yiniga qo‘shilish havolasi:\n{url}"
+    )
+    
     
 async def setstage(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update):
-        await update.effective_message.reply_text("Bu buyruq faqat admin uchun.")
-        return
-    raw = update.effective_message.text.partition(" ")[2]
-    parts = [p.strip() for p in raw.split("|", 3)]
-    if len(parts) != 4 or not parts[0].isdigit():
         await update.effective_message.reply_text(
-            "Foydalanish:\n/setstage 1 | Savol matni | To‘g‘ri javob | havola_kodi\n\n"
-            "Masalan:\n/setstage 1 | Fransiya poytaxti qaysi? | Parij | parij"
+            "Bu buyruq faqat admin uchun."
         )
         return
+
+    game = get_active_game()
+
+    if game is None:
+        await update.effective_message.reply_text(
+            "Avval /newgame nom buyrug‘i bilan o‘yin yarating."
+        )
+        return
+
+    raw = update.effective_message.text.partition(" ")[2]
+    parts = [p.strip() for p in raw.split("|", 3)]
+
+    if len(parts) != 4 or not parts[0].isdigit():
+        await update.effective_message.reply_text(
+            "Foydalanish:\n"
+            "/setstage 1 | Savol | Javob | havola_kodi"
+        )
+        return
+
     stage_no = int(parts[0])
     question, answer, token = parts[1], parts[2], parts[3]
+
     if not 1 <= stage_no <= 10 or not question or not answer:
-        await update.effective_message.reply_text("Bosqich 1 dan 10 gacha bo‘lishi, savol va javob esa bo‘sh bo‘lmasligi kerak.")
+        await update.effective_message.reply_text(
+            "Bosqich 1 dan 10 gacha bo‘lsin. Savol va javob bo‘sh bo‘lmasin."
+        )
         return
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", token):
-        await update.effective_message.reply_text("Havola kodi faqat lotin harflari, raqam, _ yoki - dan iborat bo‘lsin (1–64 belgi). Masalan: madagaskar")
+
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", token):
+        await update.effective_message.reply_text(
+            "Havola kodi 1–40 ta belgidan iborat bo‘lsin. Faqat lotin harflari, raqam, _ yoki - ishlating."
+        )
         return
+
     try:
         with db() as conn:
             conn.execute(
-                "INSERT INTO stages(stage_no, question, answer, link_token) VALUES(?,?,?,?) "
-                "ON CONFLICT(stage_no) DO UPDATE SET question=excluded.question, answer=excluded.answer, link_token=excluded.link_token",
-                (stage_no, question, answer, token),
+                """
+                INSERT INTO game_stages
+                (game_id, stage_no, question, answer, link_token)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(game_id, stage_no)
+                DO UPDATE SET
+                    question = excluded.question,
+                    answer = excluded.answer,
+                    link_token = excluded.link_token
+                """,
+                (game["game_id"], stage_no, question, answer, token)
             )
-        await update.effective_message.reply_text(f"✅ {stage_no}-bosqich saqlandi.")
-    except sqlite3.IntegrityError:
-        await update.effective_message.reply_text("Bu havola kodi boshqa bosqichda ishlatilgan. Boshqa kod tanlang.")
 
+        await update.effective_message.reply_text(
+            f"✅ «{game['name']}» o‘yinida {stage_no}-bosqich saqlandi."
+        )
+
+    except sqlite3.IntegrityError:
+        await update.effective_message.reply_text(
+            "Bu havola kodi shu o‘yinning boshqa bosqichida ishlatilgan."
+        )
+        
 
 async def link(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update):
-        await update.effective_message.reply_text("Bu buyruq faqat admin uchun.")
+        await update.effective_message.reply_text(
+            "Bu buyruq faqat admin uchun."
+        )
         return
-    if not context.args or not context.args[0].isdigit():
-        await update.effective_message.reply_text("Foydalanish: /link 1  (1-bosqichdan 2-bosqichga o‘tish havolasi)")
-        return
-    stage_no = int(context.args[0])
-    if not 1 <= stage_no <= 9:
-        await update.effective_message.reply_text("Keyingi bosqich havolasini faqat 1–9-bosqichlar uchun olish mumkin.")
-        return
-    stage = get_stage(stage_no)
-    if stage is None:
-        await update.effective_message.reply_text("Avval shu bosqichni /setstage orqali kiriting.")
-        return
-    me = await context.bot.get_me()
-    url = f"https://t.me/{me.username}?start={stage['link_token']}"
-    await update.effective_message.reply_text(
-        f"{stage_no}-bosqichdan {stage_no + 1}-bosqichga o‘tish uchun umumiy havola:\n{url}\n\n"
-        "Bu havolani ishtirokchilarga javobni topish joyida taqdim eting."
-    )
 
+    game = get_active_game()
+
+    if game is None:
+        await update.effective_message.reply_text(
+            "Avval /newgame nom buyrug‘i bilan o‘yin yarating."
+        )
+        return
+
+    if not context.args or not context.args[0].isdigit():
+        await update.effective_message.reply_text(
+            "Foydalanish: /link 1"
+        )
+        return
+
+    stage_no = int(context.args[0])
+
+    if not 1 <= stage_no <= 9:
+        await update.effective_message.reply_text(
+            "Havola 1 dan 9 gacha bo‘lgan bosqich uchun yaratiladi."
+        )
+        return
+
+    stage = get_stage(game["game_id"], stage_no)
+
+    if stage is None:
+        await update.effective_message.reply_text(
+            f"{stage_no}-bosqich hali kiritilmagan."
+        )
+        return
+
+    me = await context.bot.get_me()
+    payload = f"g{game['game_id']}_{stage['link_token']}"
+    url = f"https://t.me/{me.username}?start={payload}"
+
+    await update.effective_message.reply_text(
+        f"🔗 «{game['name']}» o‘yini uchun havola:\n{url}"
+    )
+    
 
 async def status(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update):
-        await update.effective_message.reply_text("Bu buyruq faqat admin uchun.")
+        await update.effective_message.reply_text(
+            "Bu buyruq faqat admin uchun."
+        )
         return
+
+    game = get_active_game()
+
+    if game is None:
+        await update.effective_message.reply_text(
+            "Hozircha faol o‘yin yo‘q. /newgame nom buyrug‘i bilan yarating."
+        )
+        return
+
     with db() as conn:
-        stages = conn.execute("SELECT stage_no FROM stages ORDER BY stage_no").fetchall()
-        players = conn.execute("SELECT COUNT(*) AS n FROM players").fetchone()["n"]
-        completed = conn.execute("SELECT COUNT(*) AS n FROM players WHERE completed_stage=10").fetchone()["n"]
+        stages = conn.execute(
+            "SELECT stage_no FROM game_stages WHERE game_id = ? ORDER BY stage_no",
+            (game["game_id"],)
+        ).fetchall()
+
+        players_count = conn.execute(
+            "SELECT COUNT(*) AS n FROM game_players WHERE game_id = ?",
+            (game["game_id"],)
+        ).fetchone()["n"]
+
+        completed = conn.execute(
+            "SELECT COUNT(*) AS n FROM game_players WHERE game_id = ? AND completed_stage = 10",
+            (game["game_id"],)
+        ).fetchone()["n"]
+
     ready = {int(r["stage_no"]) for r in stages}
     missing = [str(n) for n in range(1, 11) if n not in ready]
+
     await update.effective_message.reply_text(
-        f"📊 BOT HOLATI\nKiritilgan bosqichlar: {len(ready)}/10\n"
-        f"Ishtirokchilar: {players}\nYakunlaganlar: {completed}\n"
+        f"📊 O‘YIN HOLATI: {game['name']}\n"
+        f"Kiritilgan bosqichlar: {len(ready)}/10\n"
+        f"Ishtirokchilar: {players_count}\n"
+        f"Yakunlaganlar: {completed}\n"
         f"Kiritilmagan bosqichlar: {', '.join(missing) if missing else 'yo‘q'}"
     )
-
-
-async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    common = "/start — kvestni boshlash yoki davom ettirish\n"
-    if is_admin(update):
-        common += (
-            "\nADMIN BUYRUQLARI\n"
-            "/setstage 1 | Savol | Javob | havola_kodi — bosqich yaratish\n"
-            "/link 1 — 1-bosqichdan 2-bosqichga o‘tish havolasini olish\n"
-            "/status — bot statistikasi\n"
-            "/help — yordam"
-        )
-    await update.effective_message.reply_text(common)
     
 
+async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    common = (
+        "🎮 INTELLEKTUAL KVEST BOT\n\n"
+        "/start — kvestni boshlash yoki davom ettirish\n"
+        "Maxsus havola — o‘yinga qo‘shilish\n"
+    )
+
+    if is_admin(update):
+        common += (
+            "\n👑 ADMIN BUYRUQLARI\n\n"
+            "/newgame O‘yin nomi — yangi o‘yin yaratish\n"
+            "/games — barcha o‘yinlarni ko‘rish\n"
+            "/selectgame 1 — o‘yinni tanlash\n"
+            "/gamelink — o‘yinga qo‘shilish havolasini olish\n"
+            "/setstage 1 | Savol | Javob | kod — bosqich yaratish\n"
+            "/link 1 — bosqich havolasini olish\n"
+            "/status — faol o‘yin statistikasi\n"
+            "/players — ishtirokchilar natijasi\n"
+            "/help — yordam\n"
+        )
+
+    await update.effective_message.reply_text(common)
+    
 async def check_answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
-    player = get_player(user)
+
+    with db() as conn:
+        session = conn.execute(
+            "SELECT game_id FROM user_sessions WHERE user_id = ?",
+            (user.id,)
+        ).fetchone()
+
+    if session is None:
+        await update.effective_message.reply_text(
+            "Kvestni boshlash uchun maxsus o‘yin havolasini bosing."
+        )
+        return
+
+    game_id = int(session["game_id"])
+    player = get_player(user, game_id)
 
     completed = int(player["completed_stage"])
     stage_no = completed + 1
 
     if stage_no > 10:
         await update.effective_message.reply_text(
-            "🏆 Tabriklaymiz! Siz barcha 10 bosqichni yakunlagansiz."
+            "🏆 Siz barcha 10 bosqichni yakunlagansiz."
         )
         return
 
-    stage = get_stage(stage_no)
+    stage = get_stage(game_id, stage_no)
 
     if stage is None:
         await update.effective_message.reply_text(
@@ -282,8 +632,12 @@ async def check_answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if user_answer == correct_answer:
         with db() as conn:
             conn.execute(
-                "UPDATE players SET completed_stage=?, updated_at=CURRENT_TIMESTAMP WHERE user_id=?",
-                (stage_no, user.id),
+                """
+                UPDATE game_players
+                SET completed_stage = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE game_id = ? AND user_id = ?
+                """,
+                (stage_no, game_id, user.id)
             )
 
         await update.effective_message.reply_text(
@@ -295,28 +649,47 @@ async def check_answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "🏆 TABRIKLAYMIZ! Siz barcha 10 bosqichni yakunladingiz!"
             )
         else:
-            await show_stage(update, stage_no + 1)
+            await show_stage(update, game_id, stage_no + 1)
+
     else:
         await update.effective_message.reply_text(
             "❌ Noto‘g‘ri javob. Yana bir bor urinib ko‘ring!"
         )
-        
-    
+
+
 async def players(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update):
-        await update.effective_message.reply_text("Bu buyruq faqat admin uchun.")
+        await update.effective_message.reply_text(
+            "Bu buyruq faqat admin uchun."
+        )
+        return
+
+    game = get_active_game()
+
+    if game is None:
+        await update.effective_message.reply_text(
+            "Hozircha faol o‘yin yo‘q."
+        )
         return
 
     with db() as conn:
         rows = conn.execute(
-            "SELECT first_name, username, completed_stage FROM players ORDER BY completed_stage DESC"
+            """
+            SELECT first_name, username, completed_stage
+            FROM game_players
+            WHERE game_id = ?
+            ORDER BY completed_stage DESC
+            """,
+            (game["game_id"],)
         ).fetchall()
 
     if not rows:
-        await update.effective_message.reply_text("Hozircha ishtirokchilar yo‘q.")
+        await update.effective_message.reply_text(
+            "Hozircha ishtirokchilar yo‘q."
+        )
         return
 
-    result = "👥 ISHTIROKCHILAR NATIJASI\n\n"
+    result = f"👥 {game['name']} — ISHTIROKCHILAR\n\n"
 
     for i, row in enumerate(rows, 1):
         name = row["first_name"] or "Nomsiz"
@@ -326,7 +699,6 @@ async def players(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     await update.effective_message.reply_text(result)
     
-
 def main():
     if not TOKEN:
         raise SystemExit("BOT_TOKEN kiritilmagan.")
@@ -340,6 +712,9 @@ def main():
 
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("newgame", newgame))
+    app.add_handler(CommandHandler("games", games_list))
+    app.add_handler(CommandHandler("selectgame", selectgame))
+    app.add_handler(CommandHandler("gamelink", gamelink))
     app.add_handler(CommandHandler("setstage", setstage))
     app.add_handler(CommandHandler("link", link))
     app.add_handler(CommandHandler("status", status))
