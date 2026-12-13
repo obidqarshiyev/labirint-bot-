@@ -266,8 +266,7 @@ async def check_answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.effective_message.reply_text(
             "❌ Noto‘g‘ri javob. Yana bir bor urinib ko‘ring!"
         )
-
-
+        
     def main():
     if not TOKEN:
         raise SystemExit("BOT_TOKEN muhit o‘zgaruvchisi kiritilmagan.")
