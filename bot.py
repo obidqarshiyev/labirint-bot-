@@ -136,6 +136,40 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await show_stage(update, next_stage)
 
 
+async def newgame(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update):
+        await update.effective_message.reply_text(
+            "Bu buyruq faqat admin uchun."
+        )
+        return
+
+    name = update.effective_message.text.partition(" ")[2].strip()
+
+    if not name:
+        await update.effective_message.reply_text(
+            "O'yin nomini kiriting:\n/newgame Labirint 1-mavsum"
+        )
+        return
+
+    with db() as conn:
+        cursor = conn.execute(
+            "INSERT INTO games(name) VALUES(?)",
+            (name,)
+        )
+        game_id = cursor.lastrowid
+
+        conn.execute(
+            "INSERT OR REPLACE INTO settings(key, value) VALUES('active_game', ?)",
+            (str(game_id),)
+        )
+
+    await update.effective_message.reply_text(
+        f"✅ Yangi o'yin yaratildi!\n\n"
+        f"🎮 Nomi: {name}\n"
+        f"🆔 O'yin ID: {game_id}\n\n"
+        f"Endi ushbu o'yinga savollar kiritishingiz mumkin."
+    )
+    
 async def setstage(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update):
         await update.effective_message.reply_text("Bu buyruq faqat admin uchun.")
@@ -353,6 +387,7 @@ def init_db():
     app = Application.builder().token(TOKEN).build()
 
     app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("newgame", newgame))
     app.add_handler(CommandHandler("setstage", setstage))
     app.add_handler(CommandHandler("link", link))
     app.add_handler(CommandHandler("status", status))
