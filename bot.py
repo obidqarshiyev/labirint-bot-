@@ -219,6 +219,53 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "/help — yordam"
         )
     await update.effective_message.reply_text(common)
+    
+
+async def check_answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    player = get_player(user)
+
+    completed = int(player["completed_stage"])
+    stage_no = completed + 1
+
+    if stage_no > 10:
+        await update.effective_message.reply_text(
+            "🏆 Tabriklaymiz! Siz barcha 10 bosqichni yakunlagansiz."
+        )
+        return
+
+    stage = get_stage(stage_no)
+
+    if stage is None:
+        await update.effective_message.reply_text(
+            f"{stage_no}-bosqich hali admin tomonidan kiritilmagan."
+        )
+        return
+
+    user_answer = normalize(update.effective_message.text)
+    correct_answer = normalize(stage["answer"])
+
+    if user_answer == correct_answer:
+        with db() as conn:
+            conn.execute(
+                "UPDATE players SET completed_stage=?, updated_at=CURRENT_TIMESTAMP WHERE user_id=?",
+                (stage_no, user.id),
+            )
+
+        await update.effective_message.reply_text(
+            f"✅ To‘g‘ri javob! {stage_no}-bosqichdan o‘tdingiz!"
+        )
+
+        if stage_no == 10:
+            await update.effective_message.reply_text(
+                "🏆 TABRIKLAYMIZ! Siz barcha 10 bosqichni yakunladingiz!"
+            )
+        else:
+            await show_stage(update, stage_no + 1)
+    else:
+        await update.effective_message.reply_text(
+            "❌ Noto‘g‘ri javob. Yana bir bor urinib ko‘ring!"
+        )
 
 
 def main():
@@ -232,7 +279,7 @@ def main():
     app.add_handler(CommandHandler("setstage", setstage))
     app.add_handler(CommandHandler("link", link))
     app.add_handler(CommandHandler("status", status))
-    app.add_handler(CommandHandler("help", help_command))
+    app.add_handler(CommandHandler("help", help_command)) app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, check_answer))
     log.info("Intellektual kvest bot ishga tushmoqda...")
     app.run_polling()
 
