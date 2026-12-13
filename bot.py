@@ -268,6 +268,30 @@ async def check_answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         
     
+async def players(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update):
+        await update.effective_message.reply_text("Bu buyruq faqat admin uchun.")
+        return
+
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT first_name, username, completed_stage FROM players ORDER BY completed_stage DESC"
+        ).fetchall()
+
+    if not rows:
+        await update.effective_message.reply_text("Hozircha ishtirokchilar yo‘q.")
+        return
+
+    result = "👥 ISHTIROKCHILAR NATIJASI\n\n"
+
+    for i, row in enumerate(rows, 1):
+        name = row["first_name"] or "Nomsiz"
+        username = f" (@{row['username']})" if row["username"] else ""
+        stage = row["completed_stage"]
+        result += f"{i}. {name}{username} — {stage}/10\n"
+
+    await update.effective_message.reply_text(result)
+    
 def main():
     if not TOKEN:
         raise SystemExit("BOT_TOKEN kiritilmagan.")
