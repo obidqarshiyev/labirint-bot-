@@ -5,7 +5,7 @@ import logging
 from pathlib import Path
 
 from telegram import Update
-from telegram.ext import Application, CommandHandler, ContextTypes
+from telegram.ext import Application, CommandHandler, MessageHandler, ContextTypes, filters
 
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "kvest.sqlite3"
