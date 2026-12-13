@@ -299,7 +299,56 @@ def main():
     if not ADMIN_ID:
         raise SystemExit("ADMIN_ID kiritilmagan.")
 
-    init_db()
+    
+def init_db():
+    with db() as conn:
+        # Yangi o'yinlar
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS games (
+                game_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'active',
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
+        # Har bir o'yinning savollari
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS game_stages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                game_id INTEGER NOT NULL,
+                stage_no INTEGER NOT NULL,
+                question TEXT NOT NULL,
+                answer TEXT NOT NULL,
+                link_token TEXT NOT NULL,
+                UNIQUE(game_id, stage_no),
+                UNIQUE(game_id, link_token),
+                FOREIGN KEY(game_id) REFERENCES games(game_id)
+            )
+        """)
+
+        # Har bir o'yinning ishtirokchilari
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS game_players (
+                game_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                username TEXT,
+                first_name TEXT,
+                completed_stage INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY(game_id, user_id),
+                FOREIGN KEY(game_id) REFERENCES games(game_id)
+            )
+        """)
+
+        # Admin tanlagan faol o'yin
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            )
+        """)
+        
 
     app = Application.builder().token(TOKEN).build()
 
