@@ -268,19 +268,22 @@ async def check_answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
 
-def main():
+    def main():
     if not TOKEN:
-        raise SystemExit("BOT_TOKEN muhit o‘zgaruvchisi kiritilmagan. .env yoki hosting sozlamalariga bot tokenini kiriting.")
+        raise SystemExit("BOT_TOKEN muhit o‘zgaruvchisi kiritilmagan.")
     if not ADMIN_ID:
-        raise SystemExit("ADMIN_ID muhit o‘zgaruvchisi kiritilmagan. Telegram raqamli user ID sini kiriting.")
+        raise SystemExit("ADMIN_ID muhit o‘zgaruvchisi kiritilmagan.")
+
     init_db()
     app = Application.builder().token(TOKEN).build()
+
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("setstage", setstage))
     app.add_handler(CommandHandler("link", link))
     app.add_handler(CommandHandler("status", status))
     app.add_handler(CommandHandler("help", help_command))
-app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, check_answer))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, check_answer))
+
     log.info("Intellektual kvest bot ishga tushmoqda...")
     app.run_polling()
 
